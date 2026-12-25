@@ -1,0 +1,78 @@
+name: Build My Wallet APK
+# Upload MyWallet-source.zip to the repository: this unpacks it, commits the code and builds the app.
+# Optional secret KEYSTORE_BASE64: the signing key, so that new versions install over the old one.
+on:
+  push:
+    paths:
+      - 'my-wallet-android/**'
+      - 'MyWallet-source*.zip'
+      - '.github/workflows/my-wallet-apk.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the uploaded code
+        run: |
+          zip=$(ls -t MyWallet-source*.zip 2>/dev/null | head -n 1)
+          if [ -n "$zip" ]; then
+            tmp=$(mktemp -d)
+            unzip -q "$zip" -d "$tmp"
+            test -f "$tmp/my-wallet-android/app/build.gradle"
+            rm -rf my-wallet-android
+            mv "$tmp/my-wallet-android" my-wallet-android
+            rm -f MyWallet-source*.zip
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A my-wallet-android
+            git rm -q --cached --ignore-unmatch 'MyWallet-source*.zip'
+            git commit -q -m "Update My Wallet source" || echo "No changes"
+            git push
+          fi
+      - name: Check that the code is here
+        id: src
+        run: |
+          if [ -f my-wallet-android/app/build.gradle ]; then
+            echo "found=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Now upload MyWallet-source.zip to the repository."
+          fi
+      - uses: actions/setup-java@v4
+        if: steps.src.outputs.found == 'yes'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.src.outputs.found == 'yes'
+        with:
+          gradle-version: '8.9'
+      - name: Use the saved signing key
+        if: steps.src.outputs.found == 'yes'
+        env:
+          KEY: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "$KEY" | base64 -d > "$RUNNER_TEMP/key.jks"
+            {
+              echo "MW_KEYSTORE=$RUNNER_TEMP/key.jks"
+              echo "MW_KEYSTORE_PASS=android"
+              echo "MB_KEY_ALIAS=androiddebugkey"
+              echo "MB_KEY_PASS=android"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::No KEYSTORE_BASE64 secret. This APK will not install over an older version."
+          fi
+      - name: Build the app
+        if: steps.src.outputs.found == 'yes'
+        working-directory: my-wallet-android
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk MyWallet.apk
+      - uses: actions/upload-artifact@v4
+        if: steps.src.outputs.found == 'yes'
+        with:
+          name: MyWallet-APK
+          path: my-wallet-android/MyWallet.apk
